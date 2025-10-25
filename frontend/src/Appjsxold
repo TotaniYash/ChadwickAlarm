@@ -1,0 +1,264 @@
+// frontend/src/App.jsx
+
+import { useState, useEffect } from 'react';
+import './App.css';
+
+function App() {
+  // --- STATE MANAGEMENT ---
+  // Store the list of voices we get from the backend
+  const [voices, setVoices] = useState([]);
+  
+  // Store the values from our form inputs
+  const [selectedVoice, setSelectedVoice] = useState('');
+  const [userName, setUserName] = useState('');
+  const [alarmTime, setAlarmTime] = useState('');
+
+  // Store the current status to show messages to the user
+  const [status, setStatus] = useState('Please set an alarm.');
+
+  // To track the current phase: 'idle', 'set', 'ringing', 'dream'
+  const [alarmPhase, setAlarmPhase] = useState('idle'); 
+  
+  // To track the progressive wake-up stage (1, 2, 3...)
+  const [alarmStage, setAlarmStage] = useState(1);
+  
+  // To hold the reference to our setTimeout timer, so we can cancel it
+  const [alarmTimeoutId, setAlarmTimeoutId] = useState(null);
+
+  // To hold the HTML Audio element, created once and reused
+  const [audioPlayer] = useState(new Audio());
+
+  // State for the Dream Journal feature
+  const [dreamEntry, setDreamEntry] = useState('');
+
+  // --- DATA FETCHING ---
+  // useEffect with an empty dependency array [] runs ONCE when the component first loads.
+  useEffect(() => {
+    // Define an async function to fetch the voices from our backend
+    const fetchVoices = async () => {
+      try {
+        const response = await fetch('http://localhost:8000/voices');
+        if (!response.ok) {
+          throw new Error(`HTTP error! status: ${response.status}`);
+        }
+        const data = await response.json();
+        
+        setVoices(data.voices);
+
+        // If we got voices, set the default selected voice to the first one
+        if (data.voices && data.voices.length > 0) {
+          setSelectedVoice(data.voices[0]);
+        }
+      } catch (error) {
+        console.error("Failed to fetch voices:", error);
+        setStatus("Error: Could not connect to the backend.");
+      }
+    };
+
+    fetchVoices(); // Call the function
+  }, []); // The empty array ensures this runs only once.
+
+  // --- ALARM LOGIC ---
+
+  const playAudio = async (stage) => {
+    try {
+      const response = await fetch('http://localhost:8000/alarm/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          voice_name: selectedVoice,
+          user_name: userName,
+          stage: stage,
+        }),
+      });
+
+      if (!response.ok) {
+        throw new Error('Failed to generate audio from backend.');
+      }
+
+      // Convert the streaming response into a playable audio blob
+      const audioBlob = await response.blob();
+      const audioUrl = URL.createObjectURL(audioBlob);
+      
+      // Play the audio
+      audioPlayer.src = audioUrl;
+      audioPlayer.play();
+      return audioPlayer;
+
+    } catch (error) {
+      console.error("Error playing audio:", error);
+      setStatus("Error: Could not play alarm audio.");
+      setAlarmPhase('idle'); // Reset on error
+    }
+  };
+
+  const playAlarmAudio = async (stage) => {
+    setStatus(`Wake up! (Stage ${stage})`);
+    setAlarmPhase('ringing');
+    const player = await playAudio(stage);
+    if (player) {
+        // When the audio finishes, allow snoozing/stopping
+        player.onended = () => {
+          setStatus(`Alarm finished. Snooze or wake up.`);
+        };
+    }
+  };
+  
+  const handleSetAlarm = () => {
+    if (!alarmTime || !userName) {
+      setStatus("Please enter your name and a valid alarm time.");
+      return;
+    }
+
+    const [hours, minutes] = alarmTime.split(':');
+    const now = new Date();
+    const alarmDate = new Date();
+    alarmDate.setHours(hours, minutes, 0, 0);
+
+    // If the alarm time is in the past for today, set it for tomorrow
+    if (alarmDate < now) {
+      alarmDate.setDate(alarmDate.getDate() + 1);
+    }
+
+    const timeToAlarm = alarmDate.getTime() - now.getTime();
+
+    setStatus(`Alarm set for ${alarmDate.toLocaleTimeString()}.`);
+    setAlarmPhase('set');
+    setAlarmStage(1); // Start at stage 1
+
+    // Schedule the alarm
+    const timeoutId = setTimeout(() => {
+      playAlarmAudio(1); // Trigger the first stage
+    }, timeToAlarm);
+    
+    setAlarmTimeoutId(timeoutId);
+  };
+
+  const handleSnooze = () => {
+    audioPlayer.pause(); // Stop current audio
+    const snoozeMinutes = 1; // For testing, let's use 1 minute
+    setStatus(`Snoozed for ${snoozeMinutes} minute(s).`);
+    setAlarmPhase('set'); // Go back to the 'set' phase
+    
+    const nextStage = alarmStage + 1;
+    setAlarmStage(nextStage);
+
+    const timeoutId = setTimeout(() => {
+      playAlarmAudio(nextStage);
+    }, snoozeMinutes * 60 * 1000); // Convert minutes to milliseconds
+
+    setAlarmTimeoutId(timeoutId);
+  };
+
+  const handleWakeUp = async () => {
+    audioPlayer.pause();
+    if (alarmTimeoutId) {
+      clearTimeout(alarmTimeoutId);
+    }
+    setAlarmTimeoutId(null);
+    setAlarmStage(1); // Reset for next time
+    
+    // Transition to the dream journal feature
+    setAlarmPhase('dream'); 
+    setStatus("Great! You're awake. Did you have any interesting dreams?");
+
+    // Play the dream journal prompt audio (using stage 4 as the trigger)
+    const player = await playAudio(4);
+    if (player) {
+        player.onended = () => {
+            setStatus("Ready for your dream journal entry.");
+        };
+    }
+  };
+
+  const handleCancelAlarm = () => {
+    if (alarmTimeoutId) {
+      clearTimeout(alarmTimeoutId);
+    }
+    setAlarmTimeoutId(null);
+    setAlarmPhase('idle');
+    setStatus('Alarm canceled. Please set a new alarm.');
+  };
+
+  const handleSaveDream = () => {
+    if (!dreamEntry) {
+        setStatus("Please write something about your dream before saving.");
+        return;
+    }
+    // In a real app, you would send this to the backend:
+    // fetch('http://localhost:8000/save-dream', { method: 'POST', body: JSON.stringify({ entry: dreamEntry }) });
+    console.log("Dream journal entry saved:", dreamEntry);
+    setStatus("Your dream has been saved. Have a great day!");
+    setDreamEntry(''); // Clear the textarea
+  };
+
+  // --- UI RENDERING (JSX) ---
+  return (
+    <div className="container">
+      <h1>AI Voice Assistant</h1>
+
+      {/* --- IDLE PHASE: Show the setup form --- */}
+      {alarmPhase === 'idle' && (
+        <div className="card">
+          <h2>Set a New Alarm</h2>
+          <div className="form-group">
+            <label htmlFor="voice-select">Cloned Voice:</label>
+            <select id="voice-select" value={selectedVoice} onChange={(e) => setSelectedVoice(e.target.value)}>
+              {voices.map(voice => (<option key={voice} value={voice}>{voice}</option>))}
+            </select>
+          </div>
+          <div className="form-group">
+            <label htmlFor="name-input">Your Name:</label>
+            <input id="name-input" type="text" value={userName} onChange={(e) => setUserName(e.target.value)} placeholder="E.g., Alex" />
+          </div>
+          <div className="form-group">
+            <label htmlFor="time-input">Alarm Time:</label>
+            <input id="time-input" type="time" value={alarmTime} onChange={(e) => setAlarmTime(e.target.value)} />
+          </div>
+          <button onClick={handleSetAlarm}>Set Alarm</button>
+        </div>
+      )}
+
+      {/* --- SET PHASE: Show the 'set' message and a cancel button --- */}
+      {alarmPhase === 'set' && (
+        <div className="card">
+          <h2>Alarm Is Set</h2>
+          <p>Your alarm will go off at the scheduled time.</p>
+          <button onClick={handleCancelAlarm} style={{ backgroundColor: '#aa4a44' }}>Cancel Alarm</button>
+        </div>
+      )}
+
+      {/* --- RINGING PHASE: Show the wake-up controls --- */}
+      {alarmPhase === 'ringing' && (
+        <div className="card">
+          <h2>Wake Up, {userName}!</h2>
+          <div className="wakeup-buttons">
+            <button onClick={handleSnooze} style={{ backgroundColor: '#f39c12' }}>Snooze (1 min)</button>
+            <button onClick={handleWakeUp} style={{ backgroundColor: '#2ecc71' }}>I'm Awake!</button>
+          </div>
+        </div>
+      )}
+
+      {/* --- DREAM JOURNAL PHASE --- */}
+      {alarmPhase === 'dream' && (
+        <div className="card">
+          <h2>Dream Journal</h2>
+          <textarea
+            className="dream-textarea"
+            value={dreamEntry}
+            onChange={(e) => setDreamEntry(e.target.value)}
+            placeholder="Write down anything you remember from your dreams..."
+          />
+          <button onClick={handleSaveDream} style={{ marginTop: '1rem' }}>Save Dream</button>
+          <button onClick={() => setAlarmPhase('idle')} style={{ marginTop: '1rem', backgroundColor: '#555' }}>Set Another Alarm</button>
+        </div>
+      )}
+
+      <div className="status-area">
+        <p>Status: {status}</p>
+      </div>
+    </div>
+  );
+}
+
+export default App;
